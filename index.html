@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Image to Text</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+:root{--bg:#eef1f5;--card:#fff;--ink:#17233d;--mute:#55617a;--line:#aab4c8;--mark:#ffe45c;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111827;--card:#1c2539;--ink:#eef1f8;--mute:#aab4c8;--line:#4a5672;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#111827;--card:#1c2539;--ink:#eef1f8;--mute:#aab4c8;--line:#4a5672;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px 16px}
+h1{margin:0 0 4px;font-size:2rem}
+p{margin:0 0 16px;color:var(--mute)}
+.cols{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))}
+#drop,textarea{width:100%;min-height:360px;background:var(--card);border-radius:10px;border:2px solid var(--line)}
+#drop{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;border-style:dashed;padding:16px;cursor:pointer;text-align:center}
+#drop.over{border-color:var(--ink)}
+#drop img{max-width:100%;max-height:420px}
+textarea{padding:16px;font:inherit;color:var(--ink);resize:vertical}
+button{font:700 1rem inherit;font-family:inherit;padding:10px 20px;margin-top:10px;border-radius:8px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+#copy{background:var(--mark);border-color:var(--mark);color:#17233d}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+select{font:inherit;padding:10px;margin:10px 0 0 8px}
+#status{margin-top:12px;min-height:1.5em}
+[hidden]{display:none!important}
+</style>
+<main>
+<h1>Image to Text</h1>
+<p>Add a picture of text, then copy the words.</p>
+<div class="cols">
+<div>
+<label id="drop" tabindex="0">
+<span id="hint"><b>Choose an image</b><br>or drop it here, or paste with Ctrl+V</span>
+<img id="preview" alt="Your image" hidden>
+<input id="file" type="file" accept="image/*" hidden>
+</label>
+<button id="again" disabled>Read again</button>
+<select id="lang" aria-label="Language of the text"><option value="eng">English</option><option value="hin">Hindi</option><option value="eng+hin">English + Hindi</option><option value="mar">Marathi</option><option value="guj">Gujarati</option><option value="fra">French</option><option value="eng+fra">English + French</option></select>
+</div>
+<div>
+<textarea id="out" aria-label="Extracted text" placeholder="Your text appears here. You can edit it before copying."></textarea>
+<button id="copy" disabled>Copy text</button>
+<button id="save" disabled>Download text</button>
+<button id="pdf" disabled>Download PDF</button>
+</div>
+</div>
+<p id="status" role="status"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let img=null,job=0,pdf=null;
+const say=t=>$("status").textContent=t;
+const sync=()=>$("copy").disabled=$("save").disabled=!$("out").value;
+
+function load(f){
+  if(!f||!f.type.startsWith("image/")) return say("That file isn’t an image. Choose a JPG or PNG.");
+  const r=new FileReader();
+  r.onload=()=>{img=r.result;$("preview").src=img;$("preview").hidden=false;$("hint").hidden=true;read()};
+  r.readAsDataURL(f);
+}
+
+async function prepare(){
+  const i=new Image();i.src=img;await i.decode();
+  const c=document.createElement("canvas"),g=c.getContext("2d",{willReadFrequently:true});
+  const w=i.naturalWidth,h=i.naturalHeight;
+  c.width=w;c.height=h;g.fillStyle="#fff";g.fillRect(0,0,w,h);g.drawImage(i,0,0);
+  const d=g.getImageData(0,0,w,h),p=d.data,gray=new Uint8Array(w*h),hist=new Array(256).fill(0);
+  for(let n=0;n<w*h;n++){gray[n]=p[n*4]*.299+p[n*4+1]*.587+p[n*4+2]*.114;hist[gray[n]]++}
+  let median=0;for(let sum=hist[0];sum<w*h/2;sum+=hist[++median]);
+  if(median<128)gray.forEach((v,n)=>gray[n]=255-v);
+  // remove only thin, long box lines so that letters are kept
+  const vt=new Int32Array(w*h),ht=new Int32Array(w*h),hl=new Uint8Array(w*h),er=new Uint8Array(w*h);
+  const runs=(start,step,len,fn)=>{let s=0;for(let k=0;k<=len;k++){
+    if(k<len&&gray[start+k*step]<235)continue;
+    if(k>s)fn(s,k);s=k+1}};
+  for(let x=0;x<w;x++)runs(x,w,h,(s,e)=>{for(let y=s;y<e;y++)vt[y*w+x]=e-s});
+  for(let y=0;y<h;y++)runs(y*w,1,w,(s,e)=>{for(let x=s;x<e;x++){const n=y*w+x;ht[n]=e-s;if(e-s>=40&&vt[n]<=3)hl[n]=1}});
+  const near=(x,y)=>{for(let j=Math.max(0,y-2);j<Math.min(h,y+3);j++)for(let i=Math.max(0,x-2);i<Math.min(w,x+3);i++)if(hl[j*w+i])return true;return false};
+  for(let x=0;x<w;x++)runs(x,w,h,(s,e)=>{if(e-s>=12&&(near(x,s)||near(x,e-1)))for(let y=s;y<e;y++){const n=y*w+x;if(ht[n]<=3)er[n]=1}});
+  for(let n=0;n<w*h;n++)p[n*4]=p[n*4+1]=p[n*4+2]=er[n]||hl[n]?255:gray[n];
+  g.putImageData(d,0,0);
+  const k=Math.max(1,Math.min(4,2000/w)),out=document.createElement("canvas"),o=out.getContext("2d");
+  out.width=Math.round(w*k);out.height=Math.round(h*k);
+  o.imageSmoothingQuality="high";o.drawImage(c,0,0,out.width,out.height);
+  return out.toDataURL("image/png");
+}
+
+async function read(){
+  const me=++job;let worker;
+  $("out").value="";sync();$("again").disabled=false;
+  pdf=null;$("pdf").disabled=true;
+  if(!window.Tesseract) return say("The text reader didn’t load. Check your internet connection and reload.");
+  say("Getting ready. The first time can take a minute…");
+  try{
+    worker=await Tesseract.createWorker($("lang").value,1,{logger:m=>{if(me===job&&m.status==="recognizing text")say("Reading "+Math.round(m.progress*100)+"%")}});
+    await worker.setParameters({tessedit_pageseg_mode:"3"});
+    const {data}=await worker.recognize(await prepare(),{pdfTitle:"Image text"},{text:true,pdf:true});
+    if(me===job){
+      pdf=data.pdf?new Uint8Array(data.pdf):null;$("pdf").disabled=!pdf;
+      $("out").value=data.text.trim();sync();
+      say($("out").value?"Done. Check names and numbers against the image.":"No text found. Try a sharper image.");
+    }
+  }catch(e){if(me===job)say("Reading failed: "+(e&&e.message||e))}
+  finally{worker?.terminate()}
+}
+
+$("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
+$("lang").onchange=()=>{if(img)read()};
+$("drop").onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();$("file").click()}};
+$("drop").ondragover=e=>{e.preventDefault();$("drop").classList.add("over")};
+$("drop").ondragleave=()=>$("drop").classList.remove("over");
+$("drop").ondrop=e=>{e.preventDefault();$("drop").classList.remove("over");load(e.dataTransfer.files[0])};
+addEventListener("paste",e=>{const f=[...e.clipboardData.files][0];if(f){e.preventDefault();load(f)}});
+$("again").onclick=read;
+$("out").oninput=sync;
+$("copy").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("out").value);say("Copied.")}
+  catch(e){$("out").select();say(document.execCommand("copy")?"Copied.":"Text is selected. Press Ctrl+C to copy.")}
+};
+$("save").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+$("out").value],{type:"text/plain;charset=utf-8"}));
+  a.download="image-text.txt";a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  say("Downloaded image-text.txt.");
+};
+$("pdf").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));
+  a.download="image-text.pdf";a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  say("Downloaded image-text.pdf.");
+};
+</script>
