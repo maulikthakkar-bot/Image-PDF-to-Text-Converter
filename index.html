@@ -9,7 +9,7 @@
 :root[data-theme="dark"]{--bg:#111827;--card:#1c2539;--ink:#eef1f8;--mute:#aab4c8;--line:#4a5672;color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif}
-main{max-width:980px;margin:auto;padding:24px 16px}
+main{max-width:1500px;margin:auto;padding:24px 16px}
 h1{margin:0 0 4px;font-size:2rem}
 p{margin:0 0 16px;color:var(--mute)}
 .cols{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))}
@@ -17,53 +17,109 @@ p{margin:0 0 16px;color:var(--mute)}
 #drop{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;border-style:dashed;padding:16px;cursor:pointer;text-align:center}
 #drop.over{border-color:var(--ink)}
 #drop img{max-width:100%;max-height:420px}
-textarea{padding:16px;font:inherit;color:var(--ink);resize:vertical}
+textarea{overflow:auto;padding:16px;font:inherit;color:var(--ink);resize:vertical}
 button{font:700 1rem inherit;font-family:inherit;padding:10px 20px;margin-top:10px;border-radius:8px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
 #copy{background:var(--mark);border-color:var(--mark);color:#17233d}
 button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 select{font:inherit;padding:10px;margin:10px 0 0 8px}
 #status{margin-top:12px;min-height:1.5em}
+textarea{min-height:70vh}
+@media (min-width:900px){.cols{grid-template-columns:minmax(260px,1fr) 2fr}}
+main.big .cols{grid-template-columns:1fr}
+main.big #left{display:none}
 [hidden]{display:none!important}
 </style>
 <main>
 <h1>Image to Text</h1>
-<p>Add a picture of text, then copy the words.</p>
+<p>Add a picture or a scanned PDF, then copy the words.</p>
 <div class="cols">
-<div>
+<div id="left">
 <label id="drop" tabindex="0">
-<span id="hint"><b>Choose an image</b><br>or drop it here, or paste with Ctrl+V</span>
+<span id="hint"><b>Choose an image or PDF</b><br>or drop it here, or paste an image with Ctrl+V</span>
 <img id="preview" alt="Your image" hidden>
-<input id="file" type="file" accept="image/*" hidden>
+<input id="file" type="file" accept="image/*,application/pdf" hidden>
 </label>
+<small id="pages" style="display:block;color:var(--mute)"></small>
 <button id="again" disabled>Read again</button>
 <select id="lang" aria-label="Language of the text"><option value="eng">English</option><option value="hin">Hindi</option><option value="eng+hin">English + Hindi</option><option value="mar">Marathi</option><option value="guj">Gujarati</option><option value="fra">French</option><option value="eng+fra">English + French</option></select>
+<label style="display:block;margin-top:8px"><input type="checkbox" id="keep" checked> Keep layout like the original</label>
+<select id="cols" aria-label="How columns are spaced"><option value="space">Columns with spaces (looks like the page)</option><option value="tab">Columns with tabs (for Excel)</option></select>
 </div>
 <div>
 <textarea id="out" aria-label="Extracted text" placeholder="Your text appears here. You can edit it before copying."></textarea>
 <button id="copy" disabled>Copy text</button>
 <button id="save" disabled>Download text</button>
 <button id="pdf" disabled>Download PDF</button>
+<button id="big">Big view</button>
 </div>
 </div>
 <p id="status" role="status"></p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-let img=null,job=0,pdf=null;
+let src=null,job=0,pdfReady=null,redraw=null,dpi=150;
+function layout(tsv,mode){
+  const ws=[];
+  for(const l of tsv.split(/\r?\n/)){const c=l.split("\t");
+    if(c[0]==="5"&&+c[10]>=0&&(c[11]||"").trim())ws.push({x:+c[6],y:+c[7],w:+c[8],h:+c[9],t:c[11].trim()})}
+  if(!ws.length)return "";
+  const med=a=>{a=[...a].sort((p,q)=>p-q);return a[a.length>>1]};
+  const mh=med(ws.map(w=>w.h)),cw=med(ws.map(w=>w.w/Math.max(1,w.t.length)));
+  ws.sort((a,b)=>a.y+a.h/2-(b.y+b.h/2));
+  const lines=[];
+  for(const w of ws){const cy=w.y+w.h/2,L=lines[lines.length-1];
+    if(L&&Math.abs(cy-L.cy)<.6*mh){L.w.push(w);L.cy=L.w.reduce((s,x)=>s+x.y+x.h/2,0)/L.w.length}
+    else lines.push({cy,w:[w]})}
+  const out=[],x0=Math.min(...ws.map(w=>w.x));let prev=null;
+  for(const L of lines){L.w.sort((a,b)=>a.x-b.x);let s="";
+    L.w.forEach((w,i)=>{
+      if(mode==="space"){const t=Math.round((w.x-x0)/cw);s=s.length?s.padEnd(Math.max(t,s.length+1)):s.padEnd(t);s+=w.t}
+      else{if(i){const g=w.x-(L.w[i-1].x+L.w[i-1].w);s+=g>2.2*cw?"\t":" "}s+=w.t}});
+    if(prev!==null&&L.cy-prev>2.2*mh)out.push("");
+    out.push(s);prev=L.cy}
+  return out.join("\n");
+}
 const say=t=>$("status").textContent=t;
 const sync=()=>$("copy").disabled=$("save").disabled=!$("out").value;
 
-function load(f){
-  if(!f||!f.type.startsWith("image/")) return say("That file isn’t an image. Choose a JPG or PNG.");
-  const r=new FileReader();
-  r.onload=()=>{img=r.result;$("preview").src=img;$("preview").hidden=false;$("hint").hidden=true;read()};
-  r.readAsDataURL(f);
+function initPdf(){
+  return pdfReady||(pdfReady=fetch("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js")
+    .then(r=>r.blob()).then(b=>{pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(b)})
+    .catch(e=>{pdfReady=null;throw e}));
+}
+async function renderPage(doc,n,w){
+  const pg=await doc.getPage(n),v1=pg.getViewport({scale:1}),v=pg.getViewport({scale:Math.min(4,w/v1.width)});
+  dpi=Math.round(v.width/(v1.width/72));
+  const c=document.createElement("canvas");c.width=Math.round(v.width);c.height=Math.round(v.height);
+  const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);
+  await pg.render({canvasContext:g,viewport:v}).promise;
+  return c.toDataURL("image/png");
+}
+async function load(f){
+  const isPdf=f&&(f.type==="application/pdf"||/\.pdf$/i.test(f.name));
+  if(!f||(!isPdf&&!f.type.startsWith("image/"))) return say("Choose an image (JPG or PNG) or a PDF file.");
+  try{
+    if(isPdf){
+      if(!window.pdfjsLib) return say("The PDF reader didn’t load. Check your internet connection and reload.");
+      await initPdf();
+      const doc=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+      src={doc};$("preview").src=await renderPage(doc,1,900);
+      $("pages").textContent="PDF with "+doc.numPages+" page"+(doc.numPages>1?"s (preview shows page 1)":"");
+    }else{
+      const url=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)});
+      src={img:url};$("preview").src=url;$("pages").textContent="";
+    }
+    $("preview").hidden=false;$("hint").hidden=true;
+    read();
+  }catch(e){say("This file couldn’t be opened: "+(e&&e.message||e))}
 }
 
-async function prepare(){
-  const i=new Image();i.src=img;await i.decode();
+async function prepare(url){
+  const i=new Image();i.src=url;await i.decode();
   const c=document.createElement("canvas"),g=c.getContext("2d",{willReadFrequently:true});
   const w=i.naturalWidth,h=i.naturalHeight;
   c.width=w;c.height=h;g.fillStyle="#fff";g.fillRect(0,0,w,h);g.drawImage(i,0,0);
@@ -89,32 +145,63 @@ async function prepare(){
 }
 
 async function read(){
+  if(!src) return;
   const me=++job;let worker;
   $("out").value="";sync();$("again").disabled=false;
-  pdf=null;$("pdf").disabled=true;
-  if(!window.Tesseract) return say("The text reader didn’t load. Check your internet connection and reload.");
-  say("Getting ready. The first time can take a minute…");
+  $("pdf").disabled=true;redraw=null;
+  const MAX=30,total=src.doc?src.doc.numPages:1,n=Math.min(total,MAX);
+  const join=t=>t.map((x,i)=>n>1?"--- Page "+(i+1)+" ---\n"+x:x).join("\n\n");
+  const more=total>n?" Only the first "+MAX+" pages were read.":"";
   try{
-    worker=await Tesseract.createWorker($("lang").value,1,{logger:m=>{if(me===job&&m.status==="recognizing text")say("Reading "+Math.round(m.progress*100)+"%")}});
-    await worker.setParameters({tessedit_pageseg_mode:"3"});
-    const {data}=await worker.recognize(await prepare(),{pdfTitle:"Image text"},{text:true,pdf:true});
-    if(me===job){
-      pdf=data.pdf?new Uint8Array(data.pdf):null;$("pdf").disabled=!pdf;
-      $("out").value=data.text.trim();sync();
-      say($("out").value?"Done. Check names and numbers against the image.":"No text found. Try a sharper image.");
+    if(src.doc){
+      say("Checking the PDF…");
+      const t=[];
+      for(let i=1;i<=n;i++){
+        const c=await (await src.doc.getPage(i)).getTextContent();
+        t.push(c.items.map(x=>x.str+(x.hasEOL?"\n":" ")).join("").replace(/[ \t]+\n/g,"\n").trim());
+      }
+      if(me!==job) return;
+      if(t.every(x=>x.length>=30)){
+        $("out").value=join(t);sync();
+        return say("This PDF already contains text, so it was copied directly."+more);
+      }
     }
+    if(!window.Tesseract) return say("The text reader didn’t load. Check your internet connection and reload.");
+    say("Getting ready. The first time can take a minute…");
+    let page=1;
+    worker=await Tesseract.createWorker($("lang").value,1,{logger:m=>{
+      if(me===job&&m.status==="recognizing text")say((n>1?"Page "+page+" of "+n+": ":"")+"Reading "+Math.round(m.progress*100)+"%")}});
+    await worker.setParameters({tessedit_pageseg_mode:"3"});
+    const pages=[];
+    for(page=1;page<=n;page++){
+      const url=src.doc?await renderPage(src.doc,page,2000):src.img;
+      const {data}=await worker.recognize(await prepare(url),{pdfTitle:"Scanned text"},{text:true,tsv:true});
+      if(me!==job) return;
+      pages.push({plain:data.text.trim(),tsv:data.tsv||""});
+      redraw=()=>{
+        const k=$("keep").checked,m=$("cols").value,sp=k&&m==="space";
+        $("cols").hidden=!k;
+        $("out").style.fontFamily=sp?"ui-monospace,Consolas,monospace":"inherit";
+        $("out").style.whiteSpace=sp?"pre":"pre-wrap";$("out").style.fontSize=sp?"14px":"inherit";
+        $("out").value=join(pages.map(p=>{let l="";if(k)try{l=layout(p.tsv,m)}catch(e){}return l||p.plain}));sync()};
+      redraw();
+    }
+    $("pdf").disabled=!pages.some(p=>p.plain);
+    say(pages.some(p=>p.plain)?"Done. Check names and numbers against the original."+more:"No text found. Try a sharper image.");
   }catch(e){if(me===job)say("Reading failed: "+(e&&e.message||e))}
   finally{worker?.terminate()}
 }
 
 $("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
-$("lang").onchange=()=>{if(img)read()};
+$("lang").onchange=()=>{if(src)read()};
 $("drop").onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();$("file").click()}};
 $("drop").ondragover=e=>{e.preventDefault();$("drop").classList.add("over")};
 $("drop").ondragleave=()=>$("drop").classList.remove("over");
 $("drop").ondrop=e=>{e.preventDefault();$("drop").classList.remove("over");load(e.dataTransfer.files[0])};
 addEventListener("paste",e=>{const f=[...e.clipboardData.files][0];if(f){e.preventDefault();load(f)}});
 $("again").onclick=read;
+$("big").onclick=()=>{const b=document.querySelector("main").classList.toggle("big");$("big").textContent=b?"Normal view":"Big view"};
+$("keep").onchange=()=>redraw&&redraw();
 $("out").oninput=sync;
 $("copy").onclick=async()=>{
   try{await navigator.clipboard.writeText($("out").value);say("Copied.")}
@@ -127,11 +214,41 @@ $("save").onclick=()=>{
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   say("Downloaded image-text.txt.");
 };
-$("pdf").onclick=()=>{
-  const a=document.createElement("a");
-  a.href=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));
-  a.download="image-text.pdf";a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-  say("Downloaded image-text.pdf.");
+async function enlarge(url){
+  const i=new Image();i.src=url;await i.decode();
+  const k=Math.max(1,Math.min(4,2000/i.naturalWidth)),c=document.createElement("canvas"),g=c.getContext("2d");
+  c.width=Math.round(i.naturalWidth*k);c.height=Math.round(i.naturalHeight*k);
+  g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);g.imageSmoothingQuality="high";g.drawImage(i,0,0,c.width,c.height);
+  dpi=Math.round(150*k);return c.toDataURL("image/png");
+}
+$("pdf").onclick=async()=>{
+  if(!src||!window.Tesseract) return;
+  $("pdf").disabled=true;let worker,page=1;
+  const total=src.doc?Math.min(src.doc.numPages,30):1;
+  try{
+    say("Preparing the PDF. This takes about as long as reading the text…");
+    worker=await Tesseract.createWorker($("lang").value,1,{logger:m=>{
+      if(m.status==="recognizing text")say("PDF page "+page+" of "+total+": "+Math.round(m.progress*100)+"%")}});
+    await worker.setParameters({tessedit_pageseg_mode:"3"});
+    const parts=[];
+    for(page=1;page<=total;page++){
+      const url=src.doc?await renderPage(src.doc,page,2000):await enlarge(src.img);
+      try{await worker.setParameters({user_defined_dpi:String(dpi)})}catch(e){}
+      parts.push(new Uint8Array((await worker.recognize(url,{pdfTitle:"Searchable copy"},{pdf:true})).data.pdf));
+    }
+    let bytes=parts[0];
+    if(parts.length>1){
+      if(!window.PDFLib) throw new Error("the PDF joiner didn’t load. Check your internet connection and reload.");
+      const all=await PDFLib.PDFDocument.create();
+      for(const b of parts){const d=await PDFLib.PDFDocument.load(b);(await all.copyPages(d,d.getPageIndices())).forEach(q=>all.addPage(q))}
+      bytes=await all.save();
+    }
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([bytes],{type:"application/pdf"}));
+    a.download="image-text.pdf";a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    say("Downloaded image-text.pdf. Open it and select the text to copy.");
+  }catch(e){say("PDF failed: "+(e&&e.message||e))}
+  finally{worker?.terminate();$("pdf").disabled=false}
 };
 </script>
